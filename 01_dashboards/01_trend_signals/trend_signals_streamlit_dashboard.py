@@ -17,25 +17,34 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # --- Config ---
-# Put this .py and the .csv in the same folder; Streamlit runs from that folder by default.
 DATA_PATH = "01_dashboards/01_trend_signals/trend_signals_20250904_180623.csv"
 
 # Chart 1: base + optional overlays
 BASE_SERIES = "Settle"
 OPTIONAL_SERIES_1 = ["ma_7","ma_10","ma_20","ma_30","ma_50","ma_200","ema_5","ema_10","ema_20"]
 
-# Chart 2: technicals / signals
-OPTIONAL_SERIES_2 = [
-    "volume_ma_10","volume_ma_20","volume_std_20","high_approx","low_approx",
+# Chart 2: volume-type (bar chart; choose ONE to display)
+CHART2_VARS = [
+    "Volume",
+    "OpenInterest",
+    "OrderbookVolume",
+    "VerticallyImpliedVolume",
+    "SpreadVolume",
+    "BlockVolume",
+]
+
+# Chart 3: signals (multiselect lines)
+CHART3_VARS = [
     "ma_signal_0","ma_signal_1","ma_signal_2","ma_signal_3",
     "breakout_signal_0","breakout_signal_1","breakout_signal_2","breakout_signal_3",
     "momentum_signal_0","momentum_signal_1","momentum_signal_2","momentum_signal_3",
     "ma_signal","breakout_signal","momentum_signal","composite_signal",
-    "trend_direction","trend_strength",
-    "macd_line","macd_signal","macd_histogram","macd_bullish_signal","macd_bearish_signal",
-    "rsi","rsi_overbought","rsi_oversold",
-    "plus_dm_raw","minus_dm_raw","true_range","plus_dm","minus_dm","atr",
-    "plus_dm_smooth","minus_dm_smooth","plus_di","minus_di","dx","adx",
+    "trend_strength","macd_line","macd_signal","macd_histogram",
+]
+
+# Chart 4: broader technicals (multiselect lines)
+CHART4_VARS = [
+    "atr","plus_dm_smooth","minus_dm_smooth","plus_di","minus_di","dx","adx",
     "dmi_crossover_bullish","dmi_crossover_bearish",
     "stoch_k","stoch_d","stoch_k_slow","stoch_d_slow","stoch_overbought","stoch_oversold",
     "stoch_signal","stoch_crossover","stoch_crossover_slow",
@@ -49,8 +58,8 @@ OPTIONAL_SERIES_2 = [
     "atr_low","large_move_threshold","large_candle","acceleration","large_candle_run","acceleration_extreme",
 ]
 
-# Build the list of columns to request from the CSV (only those that exist will be used)
-USE_COLS = ["ticker","datetime","cyear","cname",BASE_SERIES] + OPTIONAL_SERIES_1 + OPTIONAL_SERIES_2
+# Columns to request from CSV (only those that exist will actually be used)
+USE_COLS = ["ticker","datetime","cyear","cname", BASE_SERIES] + OPTIONAL_SERIES_1 + CHART2_VARS + CHART3_VARS + CHART4_VARS
 
 # --- Load & prep ---
 @st.cache_data(show_spinner=False)
@@ -63,8 +72,17 @@ def load_data(path: str, use_cols: list) -> pd.DataFrame:
     # Parse datetime (drop timezone if present)
     df["datetime"] = pd.to_datetime(df["datetime"], errors="coerce", utc=True).dt.tz_convert(None)
     df = df.dropna(subset=["datetime"]).copy()
-
     return df
+
+def coerce_numeric_inplace(df: pd.DataFrame, cols: list):
+    """Cast booleans to float and coerce non-numeric/object columns to numeric where possible."""
+    for col in cols:
+        if col not in df.columns:
+            continue
+        if df[col].dtype == bool:
+            df[col] = df[col].astype(float)
+        elif not pd.api.types.is_numeric_dtype(df[col]):
+            df[col] = pd.to_numeric(df[col], errors="coerce")
 
 try:
     df = load_data(DATA_PATH, USE_COLS)
@@ -105,10 +123,9 @@ if df_tcc.empty:
     st.warning("No data for the selected ticker/cyear/cname.")
     st.stop()
 
-# --- Date range slider (shared by both charts) ---
+# --- Shared date range slider ---
 min_dt = pd.to_datetime(df_tcc["datetime"].min())
 max_dt = pd.to_datetime(df_tcc["datetime"].max())
-
 start_dt, end_dt = st.slider(
     "Date range",
     min_value=min_dt.to_pydatetime(),
@@ -117,11 +134,11 @@ start_dt, end_dt = st.slider(
     format="YYYY-MM-DD",
 )
 
-# Apply date filter once (shared)
+# Windowed data (shared)
 mask = (df_tcc["datetime"] >= pd.Timestamp(start_dt)) & (df_tcc["datetime"] <= pd.Timestamp(end_dt))
 df_win = df_tcc.loc[mask].sort_values("datetime").copy()
 
-# --- KPI row (shared) ---
+# --- KPI row ---
 left, mid, right = st.columns(3)
 with left:
     st.metric("Rows in window", value=len(df_win))
@@ -131,12 +148,10 @@ with right:
     st.metric("Ticker / cyear / cname", value=f"{sel_ticker} / {sel_cyear} / {sel_cname}")
 
 # =========================
-# Chart 1: Settle + selected MAs/EMAs
+# Chart 1: Settle + selected MAs/EMAs (lines)
 # =========================
-
 series1 = [BASE_SERIES] + show_series_1
 avail1 = [s for s in series1 if s in df_win.columns]
-
 df_long1 = df_win.melt(
     id_vars=["datetime","ticker","cyear","cname"],
     value_vars=avail1,
@@ -164,44 +179,53 @@ else:
     st.altair_chart((c1.mark_line() + c1.mark_point(size=12, opacity=0.4)).interactive(), use_container_width=True)
 
 # =========================
-# Chart 2: Technicals / Signals
+# Chart 2: Volume-type variable as columns (bars)
 # =========================
-
-chart2_cols = [s for s in OPTIONAL_SERIES_2 if s in df_win.columns]
 st.divider()
-st.subheader("Chart 2 — Technicals / Signals")
+st.subheader("Chart 2 — Volume / OI (Bar)")
 
-sel_chart2 = st.multiselect(
-    "Choose variables to plot (Chart 2)",
-    options=chart2_cols,
-    default=[d for d in ["rsi","macd_line","macd_signal","adx"] if d in chart2_cols],
-    help="Boolean columns are plotted as 0/1."
-)
-
-if not sel_chart2:
-    st.info("Select at least one variable for Chart 2.")
+chart2_avail = [c for c in CHART2_VARS if c in df_win.columns]
+if not chart2_avail:
+    st.info("No volume-type columns present for Chart 2.")
 else:
-    df_c2 = df_win[["datetime","ticker","cyear","cname"] + sel_chart2].copy()
-
-    # Cast booleans to 0/1; coerce non-numeric to numeric if possible
-    for col in sel_chart2:
-        if df_c2[col].dtype == bool:
-            df_c2[col] = df_c2[col].astype(float)
-        else:
-            if not pd.api.types.is_numeric_dtype(df_c2[col]):
-                df_c2[col] = pd.to_numeric(df_c2[col], errors="coerce")
-
-    df_long2 = df_c2.melt(
-        id_vars=["datetime","ticker","cyear","cname"],
-        value_vars=sel_chart2,
-        var_name="series",
-        value_name="value",
-    ).dropna(subset=["value"])
-
-    if df_long2.empty:
-        st.info("No numeric data available for the selected variables in Chart 2.")
+    sel_chart2 = st.selectbox("Choose variable (bar chart)", chart2_avail, index=0)
+    coerce_numeric_inplace(df_win, [sel_chart2])
+    df_c2 = df_win[["datetime", sel_chart2]].dropna()
+    if df_c2.empty:
+        st.info("No data available for the selected variable in Chart 2.")
     else:
-        c2 = alt.Chart(df_long2).encode(
+        c2 = alt.Chart(df_c2).mark_bar().encode(
+            x=alt.X("datetime:T", title="Date"),
+            y=alt.Y(f"{sel_chart2}:Q", title=sel_chart2),
+            tooltip=[
+                alt.Tooltip("datetime:T", title="Date"),
+                alt.Tooltip(f"{sel_chart2}:Q", title=sel_chart2, format=",.4f"),
+            ],
+        )
+        st.altair_chart(c2.interactive(), use_container_width=True)
+
+# =========================
+# Chart 3: Signals (multiselect lines)
+# =========================
+st.divider()
+st.subheader("Chart 3 — Signals (Lines)")
+
+chart3_avail = [c for c in CHART3_VARS if c in df_win.columns]
+sel_chart3 = st.multiselect(
+    "Choose variables (Chart 3)",
+    options=chart3_avail,
+    default=[d for d in ["ma_signal","breakout_signal","momentum_signal","macd_line","macd_signal"] if d in chart3_avail],
+)
+if not sel_chart3:
+    st.info("Select at least one variable for Chart 3.")
+else:
+    coerce_numeric_inplace(df_win, sel_chart3)
+    df_c3 = df_win[["datetime"] + sel_chart3].copy()
+    df_long3 = df_c3.melt("datetime", sel_chart3, var_name="series", value_name="value").dropna(subset=["value"])
+    if df_long3.empty:
+        st.info("No numeric data for the selected variables in Chart 3.")
+    else:
+        c3 = alt.Chart(df_long3).encode(
             x=alt.X("datetime:T", title="Date"),
             y=alt.Y("value:Q", title="Value"),
             color=alt.Color("series:N", title="Series"),
@@ -211,11 +235,53 @@ else:
                 alt.Tooltip("value:Q", title="Value", format=",.4f"),
             ],
         )
-        st.altair_chart((c2.mark_line() + c2.mark_point(size=10, opacity=0.35)).interactive(), use_container_width=True)
+        st.altair_chart((c3.mark_line() + c3.mark_point(size=10, opacity=0.35)).interactive(), use_container_width=True)
+
+# =========================
+# Chart 4: Broader technicals (multiselect lines)
+# =========================
+st.divider()
+st.subheader("Chart 4 — Technicals (Lines)")
+
+chart4_avail = [c for c in CHART4_VARS if c in df_win.columns]
+sel_chart4 = st.multiselect(
+    "Choose variables (Chart 4)",
+    options=chart4_avail,
+    default=[d for d in ["adx","plus_di","minus_di","bb_upper","bb_lower","roc"] if d in chart4_avail],
+)
+if not sel_chart4:
+    st.info("Select at least one variable for Chart 4.")
+else:
+    coerce_numeric_inplace(df_win, sel_chart4)
+    df_c4 = df_win[["datetime"] + sel_chart4].copy()
+    df_long4 = df_c4.melt("datetime", sel_chart4, var_name="series", value_name="value").dropna(subset=["value"])
+    if df_long4.empty:
+        st.info("No numeric data for the selected variables in Chart 4.")
+    else:
+        c4 = alt.Chart(df_long4).encode(
+            x=alt.X("datetime:T", title="Date"),
+            y=alt.Y("value:Q", title="Value"),
+            color=alt.Color("series:N", title="Series"),
+            tooltip=[
+                alt.Tooltip("datetime:T", title="Date"),
+                alt.Tooltip("series:N", title="Series"),
+                alt.Tooltip("value:Q", title="Value", format=",.4f"),
+            ],
+        )
+        st.altair_chart((c4.mark_line() + c4.mark_point(size=10, opacity=0.35)).interactive(), use_container_width=True)
 
 # --- Optional: data previews ---
 with st.expander("Show windowed data (Chart 1 columns)"):
-    st.dataframe(df_win[["ticker","datetime","cyear","cname"] + [s for s in avail1 if s in df_win.columns]], use_container_width=True)
+    st.dataframe(df_win[["ticker","datetime","cyear","cname"] + [s for s in ([BASE_SERIES] + show_series_1) if s in df_win.columns]], use_container_width=True)
 
-with st.expander("Show windowed data (Chart 2 columns)"):
-    st.dataframe(df_win[["ticker","datetime","cyear","cname"] + [s for s in sel_chart2 if s in df_win.columns]], use_container_width=True)
+with st.expander("Show windowed data (Chart 2 column)"):
+    if chart2_avail:
+        st.dataframe(df_win[["datetime"] + [sel_chart2]], use_container_width=True)
+
+with st.expander("Show windowed data (Chart 3 columns)"):
+    if sel_chart3:
+        st.dataframe(df_win[["datetime"] + sel_chart3], use_container_width=True)
+
+with st.expander("Show windowed data (Chart 4 columns)"):
+    if sel_chart4:
+        st.dataframe(df_win[["datetime"] + sel_chart4], use_container_width=True)
