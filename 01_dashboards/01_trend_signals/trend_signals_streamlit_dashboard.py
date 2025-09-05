@@ -18,7 +18,7 @@ st.markdown("""
 
 # --- Config ---
 # Put this .py and the .csv in the same folder; Streamlit runs from that folder by default.
-DATA_PATH = "trend_signals_20250904_180623.csv"
+DATA_PATH = "01_dashboards/01_trend_signals/trend_signals_20250904_180623.csv"
 
 # Chart 1: base + optional overlays
 BASE_SERIES = "Settle"
